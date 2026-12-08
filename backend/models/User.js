@@ -14,6 +14,7 @@ const userSchema = new mongoose.Schema(
     headline: { type: String, default: "" },
     skills: [{ type: String }],
     resumeUrl: { type: String, default: "" },
+    avatarUrl: { type: String, default: "" },
     experienceYears: { type: Number, default: 0 },
     location: { type: String, default: "" },
     savedJobs: [{ type: mongoose.Schema.Types.ObjectId, ref: "Job" }],

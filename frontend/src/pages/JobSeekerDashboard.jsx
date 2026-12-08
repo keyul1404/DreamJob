@@ -23,6 +23,7 @@ const BAR_COLORS = {
 };
 
 const PIPELINE = ["applied", "reviewed", "shortlisted", "hired"];
+const AVATAR_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 const getGreeting = () => {
   const h = new Date().getHours();
@@ -37,12 +38,34 @@ const formatDate = (d) =>
 const getInitials = (name = "") =>
   name.split(" ").filter(Boolean).map((n) => n[0]).slice(0, 2).join("").toUpperCase() || "U";
 
+/* Profile photo, or the user's initials if there is no photo (or it fails to load) */
+const Avatar = ({ user, className = "", textClass = "text-2xl" }) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [user?.avatarUrl]);
+
+  if (user?.avatarUrl && !failed) {
+    return (
+      <img
+        src={`${API_ORIGIN}${user.avatarUrl}`}
+        alt={user?.name || "Profile photo"}
+        onError={() => setFailed(true)}
+        className={`${className} object-cover`}
+      />
+    );
+  }
+  return (
+    <div className={`${className} bg-gold-400 text-midnight-950 font-display flex items-center justify-center ${textClass}`}>
+      {getInitials(user?.name)}
+    </div>
+  );
+};
+
 const ProgressRing = ({ percent, size = 96, stroke = 8 }) => {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   const offset = c - (percent / 100) * c;
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }}>
+    <div className="relative shrink-0" style={{ width: size, height: size }} title="Profile strength">
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} stroke="#2A3270" strokeWidth={stroke} fill="none" />
         <circle
@@ -132,6 +155,9 @@ const ApplicationCard = ({ app }) => {
   );
 };
 
+const inputClass =
+  "mt-1 w-full rounded-xl border border-mist-200 px-4 py-2.5 focus-ring focus:border-gold-400";
+
 const JobSeekerDashboard = () => {
   const { user, refreshUser } = useAuth();
   const [applications, setApplications] = useState([]);
@@ -142,13 +168,16 @@ const JobSeekerDashboard = () => {
   const [savedJobs, setSavedJobs] = useState([]);
   const [savedLoading, setSavedLoading] = useState(true);
 
-  const [profile, setProfile] = useState({
-    headline: "", skills: "", resumeUrl: "", experienceYears: 0, location: "",
-  });
+  // Edit-profile pop-up
+  const [showEdit, setShowEdit] = useState(false);
+  const [profile, setProfile] = useState({ headline: "", skills: "", experienceYears: 0, location: "" });
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const [uploadingResume, setUploadingResume] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [avatarError, setAvatarError] = useState("");
+  const [toast, setToast] = useState("");
 
   useEffect(() => {
     api.get("/applications/mine")
@@ -164,31 +193,58 @@ const JobSeekerDashboard = () => {
       .finally(() => setSavedLoading(false));
   }, []);
 
+  // Close the pop-up with the Escape key, and stop the page behind it from scrolling
   useEffect(() => {
-    if (user) {
-      setProfile({
-        headline: user.headline || "",
-        skills: (user.skills || []).join(", "),
-        resumeUrl: user.resumeUrl || "",
-        experienceYears: user.experienceYears || 0,
-        location: user.location || "",
-      });
-    }
-  }, [user]);
+    if (!showEdit) return undefined;
+    const onKey = (e) => {
+      if (e.key === "Escape") setShowEdit(false);
+    };
+    document.addEventListener("keydown", onKey);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [showEdit]);
+
+  // Hide the "Profile updated" message after a few seconds
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(""), 3000);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   const handleUnsave = (jobId) => setSavedJobs((prev) => prev.filter((j) => j._id !== jobId));
 
-  const checklist = useMemo(
-    () => [
-      { label: "Add a headline", done: !!user?.headline },
-      { label: "List your skills", done: (user?.skills || []).length > 0 },
-      { label: "Upload your resume", done: !!user?.resumeUrl },
-      { label: "Add your location", done: !!user?.location },
-      { label: "Add years of experience", done: !!user?.experienceYears },
-    ],
-    [user]
-  );
-  const percent = Math.round((checklist.filter((c) => c.done).length / checklist.length) * 100);
+  // Fill the form from the current profile each time the pop-up opens, so Cancel discards edits
+  const openEdit = () => {
+    setProfile({
+      headline: user?.headline || "",
+      skills: (user?.skills || []).join(", "),
+      experienceYears: user?.experienceYears || 0,
+      location: user?.location || "",
+    });
+    setSaveError("");
+    setUploadError("");
+    setAvatarError("");
+    setShowEdit(true);
+  };
+
+  const closeEdit = () => setShowEdit(false);
+
+  // Used only for the strength ring in the banner
+  const percent = useMemo(() => {
+    const checks = [
+      !!user?.headline,
+      (user?.skills || []).length > 0,
+      !!user?.resumeUrl,
+      !!user?.location,
+      !!user?.experienceYears,
+      !!user?.avatarUrl,
+    ];
+    return Math.round((checks.filter(Boolean).length / checks.length) * 100);
+  }, [user]);
 
   const counts = useMemo(() => {
     const c = { applied: 0, reviewed: 0, shortlisted: 0, hired: 0, rejected: 0 };
@@ -199,8 +255,49 @@ const JobSeekerDashboard = () => {
   const visibleApplications =
     statusFilter === "all" ? applications : applications.filter((a) => a.status === statusFilter);
 
+  const handleAvatarChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // lets the same file be chosen again later
+    if (!file) return;
+    if (!AVATAR_TYPES.includes(file.type)) {
+      setAvatarError("Please choose a JPG, PNG or WEBP image");
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setAvatarError("Image must be under 2MB");
+      return;
+    }
+    setAvatarError("");
+    setUploadingAvatar(true);
+    try {
+      const formData = new FormData();
+      formData.append("avatar", file);
+      await api.post("/upload/avatar", formData, {
+        headers: { "Content-Type": "multipart/form-data" },
+      });
+      await refreshUser();
+    } catch (err) {
+      setAvatarError(err.response?.data?.message || "Upload failed. Try again.");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleAvatarRemove = async () => {
+    setAvatarError("");
+    setUploadingAvatar(true);
+    try {
+      await api.delete("/upload/avatar");
+      await refreshUser();
+    } catch (err) {
+      setAvatarError(err.response?.data?.message || "Could not remove the photo.");
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
   const handleResumeUpload = async (e) => {
-    const file = e.target.files[0];
+    const file = e.target.files?.[0];
     if (!file) return;
     if (file.type !== "application/pdf") {
       setUploadError("Please select a PDF file");
@@ -215,10 +312,9 @@ const JobSeekerDashboard = () => {
     try {
       const formData = new FormData();
       formData.append("resume", file);
-      const { data } = await api.post("/upload/resume", formData, {
+      await api.post("/upload/resume", formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      setProfile((prev) => ({ ...prev, resumeUrl: data.resumeUrl }));
       await refreshUser();
     } catch (err) {
       setUploadError(err.response?.data?.message || "Upload failed. Try again.");
@@ -230,15 +326,19 @@ const JobSeekerDashboard = () => {
   const handleProfileSave = async (e) => {
     e.preventDefault();
     setSaving(true);
-    setSaved(false);
+    setSaveError("");
     try {
       await api.put("/auth/me", {
-        ...profile,
+        headline: profile.headline,
         skills: profile.skills.split(",").map((s) => s.trim()).filter(Boolean),
         experienceYears: Number(profile.experienceYears),
+        location: profile.location,
       });
       await refreshUser();
-      setSaved(true);
+      setShowEdit(false);
+      setToast("Profile updated");
+    } catch (err) {
+      setSaveError(err.response?.data?.message || "Could not save your profile. Try again.");
     } finally {
       setSaving(false);
     }
@@ -247,7 +347,6 @@ const JobSeekerDashboard = () => {
   const tabs = [
     { id: "applications", label: "My applications", count: applications.length },
     { id: "saved", label: "Saved jobs", count: savedJobs.length },
-    { id: "profile", label: "Edit profile" },
   ];
 
   return (
@@ -272,9 +371,19 @@ const JobSeekerDashboard = () => {
 
         <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center gap-5">
-            <div className="w-16 h-16 rounded-2xl bg-gold-400 text-midnight-950 font-display text-2xl flex items-center justify-center shrink-0">
-              {getInitials(user?.name)}
-            </div>
+            <button
+              type="button"
+              onClick={openEdit}
+              aria-label="Edit profile photo"
+              className="relative shrink-0 group rounded-2xl focus-ring"
+            >
+              <div className="w-20 h-20 rounded-2xl overflow-hidden ring-2 ring-gold-400/60">
+                <Avatar user={user} className="w-20 h-20" textClass="text-3xl" />
+              </div>
+              {/* <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-gold-400 text-midnight-950 text-xs flex items-center justify-center border-2 border-midnight-950 group-hover:bg-gold-500 transition-colors">
+                📷
+              </span> */}
+            </button>
             <div>
               <p className="text-gold-400 text-xs font-semibold tracking-[0.2em] uppercase">{getGreeting()}</p>
               <h1 className="font-display text-3xl text-mist-100 mt-1">{user?.name}</h1>
@@ -293,7 +402,8 @@ const JobSeekerDashboard = () => {
                 Find new roles
               </Link>
               <button
-                onClick={() => setTab("profile")}
+                type="button"
+                onClick={openEdit}
                 className="px-5 py-2.5 rounded-full border border-midnight-700 text-mist-100 text-sm hover:border-gold-400 hover:text-gold-400 transition-colors"
               >
                 Edit profile
@@ -354,13 +464,11 @@ const JobSeekerDashboard = () => {
                 }`}
               >
                 {t.label}
-                {t.count !== undefined && (
-                  <span className={`ml-1.5 text-xs px-1.5 py-0.5 rounded-full ${
-                    tab === t.id ? "bg-gold-400 text-midnight-950" : "bg-mist-100 text-mist-400"
-                  }`}>
-                    {t.count}
-                  </span>
-                )}
+                <span className={`ml-1.5 text-xs px-1.5 py-0.5 rounded-full ${
+                  tab === t.id ? "bg-gold-400 text-midnight-950" : "bg-mist-100 text-mist-400"
+                }`}>
+                  {t.count}
+                </span>
               </button>
             ))}
           </div>
@@ -427,103 +535,10 @@ const JobSeekerDashboard = () => {
               </div>
             )
           )}
-
-          {tab === "profile" && (
-            <form onSubmit={handleProfileSave} className="bg-white rounded-2xl border border-mist-200 p-6 space-y-5">
-              <div>
-                <label className="text-sm font-medium text-midnight-950">Headline</label>
-                <input
-                  value={profile.headline}
-                  onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
-                  placeholder="e.g. Frontend developer with 3 years experience"
-                  className="mt-1 w-full rounded-xl border border-mist-200 px-4 py-2.5 focus-ring focus:border-gold-400"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-midnight-950">Skills (comma separated)</label>
-                <input
-                  value={profile.skills}
-                  onChange={(e) => setProfile({ ...profile, skills: e.target.value })}
-                  placeholder="React, Node.js, MongoDB"
-                  className="mt-1 w-full rounded-xl border border-mist-200 px-4 py-2.5 focus-ring focus:border-gold-400"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="text-sm font-medium text-midnight-950">Years of experience</label>
-                  <input
-                    type="number" min="0" value={profile.experienceYears}
-                    onChange={(e) => setProfile({ ...profile, experienceYears: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-mist-200 px-4 py-2.5 focus-ring focus:border-gold-400"
-                  />
-                </div>
-                <div>
-                  <label className="text-sm font-medium text-midnight-950">Location</label>
-                  <input
-                    value={profile.location}
-                    onChange={(e) => setProfile({ ...profile, location: e.target.value })}
-                    className="mt-1 w-full rounded-xl border border-mist-200 px-4 py-2.5 focus-ring focus:border-gold-400"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="text-sm font-medium text-midnight-950">Resume (PDF, max 5MB)</label>
-                <input
-                  type="file"
-                  accept="application/pdf"
-                  onChange={handleResumeUpload}
-                  disabled={uploadingResume}
-                  className="mt-1 w-full text-sm text-midnight-700 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-gold-400 file:text-midnight-950 hover:file:bg-gold-500 disabled:opacity-60"
-                />
-                {uploadingResume && <p className="text-xs text-mist-400 mt-2">Uploading…</p>}
-                {uploadError && <p className="text-xs text-red-600 mt-2">{uploadError}</p>}
-                {profile.resumeUrl && !uploadingResume && (
-                  <a
-                    href={`${API_ORIGIN}${profile.resumeUrl}`}
-                    target="_blank" rel="noreferrer"
-                    className="text-xs text-gold-600 underline mt-2 inline-block"
-                  >
-                    View current resume
-                  </a>
-                )}
-              </div>
-              {saved && <p className="text-sm text-green-700">Profile updated.</p>}
-              <button
-                type="submit" disabled={saving}
-                className="px-6 py-2.5 rounded-full bg-midnight-950 text-gold-400 font-semibold hover:bg-midnight-900 disabled:opacity-60 focus-ring transition-colors"
-              >
-                {saving ? "Saving…" : "Save profile"}
-              </button>
-            </form>
-          )}
         </div>
 
         {/* Sidebar */}
         <aside className="space-y-6">
-          <div className="bg-white rounded-2xl border border-mist-200 p-5">
-            <h3 className="font-display text-lg text-midnight-950 mb-1">Profile checklist</h3>
-            <p className="text-xs text-mist-400 mb-4">A complete profile gets noticed faster.</p>
-            <ul className="space-y-2.5">
-              {checklist.map((item) => (
-                <li key={item.label}>
-                  <button
-                    onClick={() => !item.done && setTab("profile")}
-                    className="w-full flex items-center gap-3 text-left group"
-                  >
-                    <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
-                      item.done ? "bg-green-500 text-white" : "border-2 border-mist-200 text-transparent group-hover:border-gold-400"
-                    }`}>
-                      ✓
-                    </span>
-                    <span className={`text-sm ${item.done ? "text-mist-400 line-through" : "text-midnight-950 group-hover:text-gold-600"}`}>
-                      {item.label}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-
           {(user?.skills || []).length > 0 && (
             <div className="bg-white rounded-2xl border border-mist-200 p-5">
               <h3 className="font-display text-lg text-midnight-950 mb-3">Your skills</h3>
@@ -544,6 +559,162 @@ const JobSeekerDashboard = () => {
           </div>
         </aside>
       </div>
+
+      {/* Edit profile pop-up */}
+      {showEdit && (
+        <div
+          className="fixed inset-0 z-50 flex items-start md:items-center justify-center overflow-y-auto bg-midnight-950/70 backdrop-blur-sm p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeEdit();
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-profile-title"
+            className="relative bg-white rounded-3xl w-full max-w-xl my-8 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-4 px-7 pt-7">
+              <div>
+                <h2 id="edit-profile-title" className="font-display text-2xl text-midnight-950">Edit profile</h2>
+                <p className="text-sm text-mist-400 mt-1">A complete profile gets noticed faster.</p>
+              </div>
+              <button
+                type="button"
+                onClick={closeEdit}
+                aria-label="Close"
+                className="w-9 h-9 shrink-0 rounded-full text-mist-400 hover:bg-mist-100 hover:text-midnight-950 focus-ring transition-colors"
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleProfileSave} className="px-7 pb-7 pt-6 space-y-5">
+              {/* Profile photo */}
+              <div className="flex items-center gap-5">
+                <div className="w-24 h-24 rounded-3xl overflow-hidden ring-2 ring-gold-400/50 shrink-0">
+                  <Avatar user={user} className="w-24 h-24" textClass="text-3xl" />
+                </div>
+                <div>
+                  <p className="text-sm font-medium text-midnight-950">Profile photo</p>
+                  <p className="text-xs text-mist-400 mb-3">JPG, PNG or WebP, up to 2MB</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="cursor-pointer text-xs px-4 py-2 rounded-full bg-gold-400 text-midnight-950 font-semibold hover:bg-gold-500 transition-colors focus-within:ring-2 focus-within:ring-midnight-950">
+                      {uploadingAvatar ? "Working…" : user?.avatarUrl ? "Change photo" : "Upload photo"}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={handleAvatarChange}
+                        disabled={uploadingAvatar}
+                        className="sr-only"
+                      />
+                    </label>
+                    {user?.avatarUrl && (
+                      <button
+                        type="button"
+                        onClick={handleAvatarRemove}
+                        disabled={uploadingAvatar}
+                        className="text-xs px-4 py-2 rounded-full text-red-600 hover:bg-red-50 disabled:opacity-60 focus-ring transition-colors"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  {avatarError && <p className="text-xs text-red-600 mt-2">{avatarError}</p>}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-sm font-medium text-midnight-950">Headline</label>
+                <input
+                  value={profile.headline}
+                  onChange={(e) => setProfile({ ...profile, headline: e.target.value })}
+                  placeholder="e.g. Frontend developer with 3 years experience"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className="text-sm font-medium text-midnight-950">Skills (comma separated)</label>
+                <input
+                  value={profile.skills}
+                  onChange={(e) => setProfile({ ...profile, skills: e.target.value })}
+                  placeholder="React, Node.js, MongoDB"
+                  className={inputClass}
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="text-sm font-medium text-midnight-950">Years of experience</label>
+                  <input
+                    type="number" min="0" value={profile.experienceYears}
+                    onChange={(e) => setProfile({ ...profile, experienceYears: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className="text-sm font-medium text-midnight-950">Location</label>
+                  <input
+                    value={profile.location}
+                    onChange={(e) => setProfile({ ...profile, location: e.target.value })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-sm font-medium text-midnight-950">Resume (PDF, max 5MB)</label>
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  onChange={handleResumeUpload}
+                  disabled={uploadingResume}
+                  className="mt-1 w-full text-sm text-midnight-700 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-gold-400 file:text-midnight-950 hover:file:bg-gold-500 disabled:opacity-60"
+                />
+                {uploadingResume && <p className="text-xs text-mist-400 mt-2">Uploading…</p>}
+                {uploadError && <p className="text-xs text-red-600 mt-2">{uploadError}</p>}
+                {user?.resumeUrl && !uploadingResume && (
+                  <a
+                    href={`${API_ORIGIN}${user.resumeUrl}`}
+                    target="_blank" rel="noreferrer"
+                    className="text-xs text-gold-600 underline mt-2 inline-block"
+                  >
+                    View current resume
+                  </a>
+                )}
+              </div>
+
+              {saveError && (
+                <p className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2">{saveError}</p>
+              )}
+
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={closeEdit}
+                  className="px-6 py-2.5 rounded-full text-mist-400 hover:text-midnight-950 focus-ring transition-colors"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit" disabled={saving}
+                  className="px-7 py-2.5 rounded-full bg-midnight-950 text-gold-400 font-semibold hover:bg-midnight-900 disabled:opacity-60 focus-ring transition-colors"
+                >
+                  {saving ? "Saving…" : "Save changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Saved confirmation */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed top-20 right-6 z-[60] bg-midnight-950 text-gold-400 text-sm font-semibold px-5 py-3 rounded-full shadow-lg"
+        >
+          ✓ {toast}
+        </div>
+      )}
     </div>
   );
 };
